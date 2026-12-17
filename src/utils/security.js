@@ -516,3 +516,136 @@ export function transformEncoding(mode, input) {
       return text;
   }
 }
+
+export function normalizeDomainInput(raw) {
+  let value = (raw || '').trim().toLowerCase();
+  value = value.replace(/^https?:\/\//, '');
+  value = value.split('/')[0].split(':')[0].replace(/^\*\./, '');
+  return value;
+}
+
+export function evaluateDomainPosture({ domain, txtRecords = [], dmarcRecords = [], caaRecords = [], mxRecords = [], aRecords = [], aaaaRecords = [], dnssec = false }) {
+  const spf = txtRecords.find((r) => /v=spf1\b/i.test(r)) || null;
+  const dmarc = dmarcRecords.find((r) => /v=dmarc1\b/i.test(r)) || null;
+
+  let dmarcPolicy = null;
+  if (dmarc) {
+    const match = dmarc.match(/\bp=(none|quarantine|reject)\b/i);
+    dmarcPolicy = match ? match[1].toLowerCase() : 'unknown';
+  }
+
+  let spfStrict = false;
+  if (spf) {
+    spfStrict = /\s[-~]all\b/i.test(spf);
+  }
+
+  const checks = [
+    {
+      id: 'spf',
+      label: 'SPF Email Sender Policy',
+      passed: Boolean(spf),
+      detail: spf || 'No SPF TXT record found (domain vulnerable to email spoofing).',
+      points: spf ? (spfStrict ? 25 : 18) : 0,
+      maxPoints: 25,
+      fix: `Add TXT record on @: v=spf1 include:_spf.google.com ~all`,
+    },
+    {
+      id: 'dmarc',
+      label: 'DMARC Anti-Phishing Policy',
+      passed: Boolean(dmarc && dmarcPolicy !== 'none'),
+      detail: dmarc
+        ? `${dmarc} (policy: p=${dmarcPolicy})`
+        : 'No _dmarc TXT record found; spoofed emails are not quarantined or rejected.',
+      points: dmarc ? (dmarcPolicy === 'reject' ? 30 : dmarcPolicy === 'quarantine' ? 24 : 10) : 0,
+      maxPoints: 30,
+      fix: `Add TXT record on _dmarc: v=DMARC1; p=quarantine; rua=mailto:security@${domain}`,
+    },
+    {
+      id: 'caa',
+      label: 'CAA Certificate Authority Lock',
+      passed: caaRecords.length > 0,
+      detail: caaRecords.length > 0 ? caaRecords.join(' | ') : 'No CAA record; any CA can issue TLS certs for this domain.',
+      points: caaRecords.length > 0 ? 20 : 0,
+      maxPoints: 20,
+      fix: `Add CAA record: 0 issue "letsencrypt.org"`,
+    },
+    {
+      id: 'mx',
+      label: 'MX Mail Infrastructure',
+      passed: mxRecords.length > 0,
+      detail: mxRecords.length > 0 ? mxRecords.slice(0, 3).join(', ') : 'No MX records advertised.',
+      points: mxRecords.length > 0 ? 15 : 0,
+      maxPoints: 15,
+      fix: 'Configure primary and backup MX records with TLS-capable mail provider.',
+    },
+    {
+      id: 'dnssec',
+      label: 'DNSSEC Cryptographic Signing',
+      passed: Boolean(dnssec),
+      detail: dnssec ? 'AD (Authenticated Data) flag verified by resolver.' : 'DNSSEC not enabled on this zone.',
+      points: dnssec ? 10 : 0,
+      maxPoints: 10,
+      fix: 'Enable DNSSEC at your registrar / DNS provider (e.g., Cloudflare 1-click DNSSEC).',
+    },
+  ];
+
+  const score = checks.reduce((sum, c) => sum + c.points, 0);
+  const grade =
+    score >= 90 ? 'A+' :
+    score >= 80 ? 'A' :
+    score >= 65 ? 'B' :
+    score >= 50 ? 'C' :
+    score >= 30 ? 'D' : 'F';
+
+  return {
+    domain,
+    score,
+    grade,
+    aRecords,
+    aaaaRecords,
+    checks,
+  };
+}
+
+async function queryDoh(name, type) {
+  const url = `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`;
+  const res = await fetch(url, { headers: { Accept: 'application/dns-json' } });
+  if (!res.ok) throw new Error(`DNS query failed (${res.status})`);
+  return res.json();
+}
+
+function stripTxtQuotes(val) {
+  return (val || '').replace(/^"|"$/g, '').replace(/"\s*"/g, '');
+}
+
+export async function scanLiveDomain(rawDomain) {
+  const domain = normalizeDomainInput(rawDomain);
+  if (!domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domain)) {
+    throw new Error('Enter a valid domain name (e.g. github.com or cloudflare.com).');
+  }
+
+  const [txtRes, dmarcRes, caaRes, mxRes, aRes, aaaaRes] = await Promise.all([
+    queryDoh(domain, 'TXT'),
+    queryDoh(`_dmarc.${domain}`, 'TXT'),
+    queryDoh(domain, 'CAA'),
+    queryDoh(domain, 'MX'),
+    queryDoh(domain, 'A'),
+    queryDoh(domain, 'AAAA'),
+  ]);
+
+  const extractData = (res, typeNum) =>
+    (res?.Answer || [])
+      .filter((a) => !typeNum || a.type === typeNum)
+      .map((a) => stripTxtQuotes(a.data));
+
+  return evaluateDomainPosture({
+    domain,
+    txtRecords: extractData(txtRes, 16),
+    dmarcRecords: extractData(dmarcRes, 16),
+    caaRecords: extractData(caaRes, 257),
+    mxRecords: extractData(mxRes, 15),
+    aRecords: extractData(aRes, 1),
+    aaaaRecords: extractData(aaaaRes, 28),
+    dnssec: Boolean(aRes?.AD || txtRes?.AD),
+  });
+}

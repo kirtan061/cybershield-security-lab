@@ -7,6 +7,8 @@ import {
   Hash,
   ServerCrash,
   Link2,
+  Globe,
+  Search,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
@@ -17,6 +19,8 @@ import {
   PenLine,
   Terminal,
   Info,
+  Command,
+  Share2,
 } from 'lucide-react';
 import {
   aesGcmDecrypt,
@@ -29,6 +33,7 @@ import {
   generatePassphrase,
   generateSecurePassword,
   inspectUrlSecurity,
+  scanLiveDomain,
   signJwtHs256,
   transformEncoding,
   verifyJwtHs256,
@@ -70,15 +75,26 @@ Referrer-Policy: strict-origin-when-cross-origin
 Permissions-Policy: camera=(), microphone=(), geolocation=()`,
 };
 
+const QUICK_DOMAINS = ['github.com', 'cloudflare.com', 'google.com', 'paruluniversity.ac.in'];
+
 const MODULES = [
+  {
+    id: 'domain',
+    code: '00',
+    label: 'Live Domain Scanner',
+    shortDesc: 'SPF, DMARC, CAA, DNSSEC audit',
+    icon: Globe,
+    purpose:
+      'Audit any real domain live over DNS-over-HTTPS (dns.google) to inspect email anti-spoofing (SPF/DMARC), TLS CA locks (CAA), MX routing, and DNSSEC status.',
+  },
   {
     id: 'jwt',
     code: '01',
     label: 'JWT Token Audit',
-    shortDesc: 'Inspect & verify login tokens',
+    shortDesc: 'Inspect, verify & mint tokens',
     icon: KeyRound,
     purpose:
-      'Use this to debug backend authentication tokens (like Django SimpleJWT), catch "alg:none" signature bypass bugs, verify HS256 secrets, or mint test tokens.',
+      'Debug backend authentication tokens (like Django SimpleJWT), catch "alg:none" signature bypass bugs, verify HS256 secrets, or mint signed test tokens.',
   },
   {
     id: 'entropy',
@@ -87,7 +103,7 @@ const MODULES = [
     shortDesc: 'Entropy & GPU brute-force test',
     icon: Shield,
     purpose:
-      'Check how fast an attacker with a 10B-guesses/sec GPU rig could crack a password, test NIST/OWASP rules, or generate cryptographically random passwords & Diceware passphrases.',
+      'Check how fast an attacker with a 10B-guesses/sec GPU rig could crack a password, verify NIST/OWASP rules, or generate CSPRNG passwords & Diceware passphrases.',
   },
   {
     id: 'hash',
@@ -96,7 +112,7 @@ const MODULES = [
     shortDesc: 'Encrypt secrets & verify SHA',
     icon: Hash,
     purpose:
-      'Encrypt sensitive API keys/.env files locally with AES-256-GCM before sharing, compute SHA-256/512 + HMAC-SHA256 signatures, and verify release file checksums.',
+      'Encrypt sensitive API keys or .env secrets locally with AES-256-GCM before sharing, compute SHA-256/512 + HMAC-SHA256 digests, and verify release checksums.',
   },
   {
     id: 'headers',
@@ -105,7 +121,7 @@ const MODULES = [
     shortDesc: 'Scan headers & export Nginx fix',
     icon: ServerCrash,
     purpose:
-      'Paste any website or API response headers to test protection against XSS, Clickjacking, and HTTPS downgrade attacks — and copy exact Nginx fixes.',
+      'Paste HTTP response headers to grade defense against XSS, Clickjacking, and HTTPS downgrade attacks — and export copy-ready Nginx fixes.',
   },
   {
     id: 'url',
@@ -114,13 +130,51 @@ const MODULES = [
     shortDesc: 'Inspect URLs & safe-encode',
     icon: Link2,
     purpose:
-      'Detect hidden phishing redirects (@ userinfo, raw IPs, punycode lookalikes, javascript: XSS payloads), strip tracking parameters, and escape strings safely.',
+      'Detect hidden phishing redirects (@ userinfo, raw IP hosts, punycode lookalikes, javascript: XSS payloads), strip tracking parameters, and escape strings safely.',
   },
 ];
 
+function ScoreRing({ score, grade }) {
+  const radius = 38;
+  const circ = 2 * Math.PI * radius;
+  const offset = circ - (score / 100) * circ;
+  const stroke = score >= 80 ? '#10B981' : score >= 55 ? '#F59E0B' : '#EF4444';
+
+  return (
+    <div className="relative flex h-24 w-24 shrink-0 items-center justify-center">
+      <svg className="h-24 w-24 -rotate-90" viewBox="0 0 96 96" aria-hidden="true">
+        <circle cx="48" cy="48" r={radius} stroke="#1E2633" strokeWidth="8" fill="none" />
+        <circle
+          cx="48"
+          cy="48"
+          r={radius}
+          stroke={stroke}
+          strokeWidth="8"
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={offset}
+          fill="none"
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
+        <span className="text-xl font-extrabold font-mono text-white">{grade}</span>
+        <span className="mt-0.5 text-[10px] font-mono text-[#8B949E]">{score}/100</span>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
-  const [tab, setTab] = useState('jwt');
+  const [tab, setTab] = useState('domain');
   const [copiedKey, setCopiedKey] = useState('');
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
+
+  // Tab 0: Live Domain Scanner
+  const [domainInput, setDomainInput] = useState('github.com');
+  const [domainLoading, setDomainLoading] = useState(false);
+  const [domainReport, setDomainReport] = useState(null);
+  const [domainError, setDomainError] = useState('');
 
   // Tab 1: JWT
   const [jwtMode, setJwtMode] = useState('inspect');
@@ -183,6 +237,40 @@ export function App() {
     }
   }, [encMode, encInput]);
 
+  const runDomainScan = async (targetDomain) => {
+    const val = (targetDomain ?? domainInput).trim();
+    if (!val) return;
+    setDomainInput(val);
+    setDomainLoading(true);
+    setDomainError('');
+    try {
+      const report = await scanLiveDomain(val);
+      setDomainReport(report);
+    } catch (err) {
+      setDomainError(err.message || 'DNS scan failed.');
+    } finally {
+      setDomainLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    runDomainScan('github.com');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((p) => !p);
+      } else if (e.key === 'Escape') {
+        setCmdOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   useEffect(() => {
     let active = true;
     async function verify() {
@@ -220,7 +308,7 @@ export function App() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(''), 1500);
+      setTimeout(() => setCopiedKey(''), 1600);
     } catch {
       setCopiedKey('');
     }
@@ -276,15 +364,82 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const shareDomainScorecard = () => {
+    if (!domainReport) return;
+    const summary = [
+      `CyberShield SOC Audit — ${domainReport.domain}`,
+      `Security Score: ${domainReport.score}/100 (Grade ${domainReport.grade})`,
+      ...domainReport.checks.map((c) => `${c.passed ? '[PASS]' : '[FAIL]'} ${c.label}`),
+      'Scanned free at https://kirtan061.github.io/cybershield-security-lab/',
+    ].join('\n');
+    handleCopy('shareDomain', summary);
+  };
+
   const currentModule = MODULES.find((m) => m.id === tab) || MODULES[0];
   const checksumMatches =
     expectedHash.trim() && expectedHash.trim().toLowerCase() === digests.sha256.toLowerCase();
 
+  const filteredModules = MODULES.filter(
+    (m) =>
+      m.label.toLowerCase().includes(cmdQuery.toLowerCase()) ||
+      m.shortDesc.toLowerCase().includes(cmdQuery.toLowerCase()),
+  );
+
   return (
     <div className="min-h-screen bg-[#0A0E14] text-[#E6EDF3] font-sans flex flex-col">
+      {/* Command Palette Modal */}
+      {cmdOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 backdrop-blur-sm pt-20 px-4"
+          onClick={() => setCmdOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-lg border border-[#263142] bg-[#0F141C] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2.5 border-b border-[#1E2633] px-4 py-3">
+              <Search className="h-4 w-4 text-[#8B949E]" />
+              <input
+                type="text"
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Jump to security tool..."
+                className="flex-1 bg-transparent text-sm text-white placeholder:text-[#64748B] focus:outline-none"
+              />
+              <span className="font-mono text-[10px] text-[#64748B]">ESC</span>
+            </div>
+            <div className="p-2 max-h-80 overflow-y-auto space-y-1">
+              {filteredModules.map((m) => {
+                const Icon = m.icon;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setTab(m.id);
+                      setCmdOpen(false);
+                      setCmdQuery('');
+                    }}
+                    className="w-full flex items-center gap-3 rounded px-3 py-2 text-left hover:bg-[#161E29]"
+                  >
+                    <span className="font-mono text-xs text-[#34D399]">{m.code}</span>
+                    <Icon className="h-4 w-4 text-[#94A3B8]" />
+                    <div className="flex-1">
+                      <p className="text-xs font-semibold text-white">{m.label}</p>
+                      <p className="text-[11px] text-[#64748B]">{m.shortDesc}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Tactical SOC Top Bar */}
       <header className="border-b border-[#1E2633] bg-[#0F141C] sticky top-0 z-30">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded border border-[#10B981]/50 bg-[#10B981]/10 text-[#34D399]">
               <Terminal className="h-4 w-4" />
@@ -298,17 +453,25 @@ export function App() {
                   SOC WORKBENCH
                 </span>
               </div>
-              <p className="text-[11px] text-[#8B949E]">
-                AppSec Diagnostics, Web Crypto &amp; Threat Analysis Console
+              <p className="hidden sm:block text-[11px] text-[#8B949E]">
+                Live DNS Posture, Web Crypto &amp; AppSec Diagnostics Console
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden md:inline-flex items-center gap-1.5 rounded border border-[#10B981]/30 bg-[#10B981]/10 px-2.5 py-1 font-mono text-[11px] text-[#34D399]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
-              LOCAL SANDBOX • ZERO UPLOAD
-            </span>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCmdOpen(true)}
+              className="inline-flex items-center gap-2 rounded border border-[#263142] bg-[#0A0E14] px-3 py-1.5 text-xs text-[#94A3B8] hover:border-[#10B981]/50 hover:text-white"
+            >
+              <Command className="h-3.5 w-3.5 text-[#34D399]" />
+              <span className="hidden sm:inline">Quick Switch</span>
+              <kbd className="rounded bg-[#1E2633] px-1.5 py-0.5 font-mono text-[10px] text-[#CBD5E1]">
+                Ctrl+K
+              </kbd>
+            </button>
+
             <a
               href="https://github.com/kirtan061/cybershield-security-lab"
               target="_blank"
@@ -322,17 +485,17 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Split Console: Left Tactical Nav + Right Active Tool */}
-      <div className="mx-auto w-full max-w-[1400px] flex-1 grid grid-cols-1 lg:grid-cols-12">
+      {/* Main Split Console */}
+      <div className="mx-auto w-full max-w-[1400px] flex-1 grid grid-cols-1 md:grid-cols-12">
         {/* Left SOC Module Rail */}
-        <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-[#1E2633] bg-[#0D1219] p-3.5 space-y-4">
+        <aside className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r border-[#1E2633] bg-[#0D1219] p-3.5 space-y-4">
           <div className="px-2">
             <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[#64748B]">
-              Security Modules
+              Security Modules (6)
             </p>
           </div>
 
-          <nav aria-label="Security console modules" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
+          <nav aria-label="Security console modules" className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
             {MODULES.map((mod) => {
               const Icon = mod.icon;
               const active = mod.id === tab;
@@ -341,7 +504,7 @@ export function App() {
                   key={mod.id}
                   type="button"
                   onClick={() => setTab(mod.id)}
-                  className={`flex items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors ${
+                  className={`flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors ${
                     active
                       ? 'border-[#10B981]/60 bg-[#10B981]/10 text-white'
                       : 'border-transparent text-[#8B949E] hover:bg-[#141B24] hover:text-[#E6EDF3]'
@@ -367,11 +530,17 @@ export function App() {
           </nav>
 
           {/* Live Telemetry Summary Box */}
-          <div className="hidden lg:block rounded-md border border-[#1E2633] bg-[#0A0E14] p-3.5 space-y-2.5">
+          <div className="hidden md:block rounded-md border border-[#1E2633] bg-[#0A0E14] p-3.5 space-y-2.5">
             <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[#64748B]">
-              Active Audit Status
+              Active Audit Telemetry
             </p>
             <div className="space-y-1.5 font-mono text-[11px]">
+              <div className="flex justify-between">
+                <span className="text-[#8B949E]">Domain Grade:</span>
+                <span className={domainReport?.score >= 80 ? 'text-[#34D399]' : 'text-[#F59E0B]'}>
+                  {domainReport ? `${domainReport.grade} (${domainReport.score}/100)` : 'Scanning...'}
+                </span>
+              </div>
               <div className="flex justify-between">
                 <span className="text-[#8B949E]">JWT Warnings:</span>
                 <span className={decodedJwt.warnings.length ? 'text-[#F59E0B]' : 'text-[#34D399]'}>
@@ -399,8 +568,8 @@ export function App() {
         </aside>
 
         {/* Right Active Workbench */}
-        <main className="lg:col-span-9 p-4 sm:p-6 space-y-5">
-          {/* Plain-English Purpose Banner */}
+        <main className="md:col-span-8 lg:col-span-9 p-4 sm:p-6 space-y-5">
+          {/* Purpose Banner */}
           <div className="rounded-md border border-[#1E2633] bg-[#10161E] px-4 py-3 flex items-start gap-3">
             <Info className="h-4 w-4 text-[#34D399] shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed">
@@ -408,6 +577,135 @@ export function App() {
               <span className="text-[#94A3B8]">{currentModule.purpose}</span>
             </div>
           </div>
+
+          {/* TAB 0: LIVE DOMAIN SECURITY SCANNER */}
+          {tab === 'domain' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runDomainScan(domainInput);
+                }}
+                className="rounded-md border border-[#1E2633] bg-[#10161E] p-4 space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="relative flex-1 flex items-center">
+                    <Globe className="absolute left-3 h-4 w-4 text-[#34D399]" />
+                    <input
+                      type="text"
+                      value={domainInput}
+                      onChange={(e) => setDomainInput(e.target.value)}
+                      placeholder="Enter any domain (e.g. github.com, cloudflare.com)"
+                      aria-label="Domain to scan"
+                      className="w-full rounded border border-[#263142] bg-[#090D12] pl-9 pr-3 py-2.5 font-mono text-xs sm:text-sm text-white placeholder:text-[#64748B] focus:border-[#10B981] focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={domainLoading}
+                    className="inline-flex items-center justify-center gap-2 rounded bg-[#10B981] px-5 py-2.5 text-xs font-bold text-[#052E16] hover:bg-[#34D399] disabled:opacity-60 transition-colors"
+                  >
+                    <Search className="h-4 w-4" />
+                    {domainLoading ? 'Scanning DNS...' : 'Scan Domain'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="text-[#64748B] font-mono">Try live:</span>
+                  {QUICK_DOMAINS.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => runDomainScan(d)}
+                      className="rounded border border-[#263142] bg-[#090D12] px-2.5 py-1 font-mono text-[#CBD5E1] hover:border-[#10B981]/60 hover:text-white"
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
+              </form>
+
+              {domainError && (
+                <div className="rounded border border-[#EF4444]/40 bg-[#EF4444]/10 p-3.5 text-xs font-medium text-[#F87171]">
+                  {domainError}
+                </div>
+              )}
+
+              {domainReport && (
+                <div className="space-y-4">
+                  {/* Scorecard Summary Header */}
+                  <div className="rounded-md border border-[#1E2633] bg-[#10161E] p-5 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-5">
+                      <ScoreRing score={domainReport.score} grade={domainReport.grade} />
+                      <div className="space-y-1">
+                        <p className="font-mono text-[11px] uppercase tracking-wider text-[#34D399]">
+                          Live DNS Security Posture
+                        </p>
+                        <h2 className="text-xl font-bold text-white font-mono">
+                          {domainReport.domain}
+                        </h2>
+                        <p className="text-xs text-[#8B949E] font-mono">
+                          IPv4: {domainReport.aRecords.slice(0, 2).join(', ') || 'None'} • IPv6:{' '}
+                          {domainReport.aaaaRecords.length > 0 ? 'Enabled' : 'None'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={shareDomainScorecard}
+                      className="inline-flex items-center gap-1.5 rounded border border-[#263142] bg-[#161E29] px-3.5 py-2 text-xs font-semibold text-white hover:border-[#10B981]/50"
+                    >
+                      {copiedKey === 'shareDomain' ? (
+                        <Check className="h-3.5 w-3.5 text-[#34D399]" />
+                      ) : (
+                        <Share2 className="h-3.5 w-3.5 text-[#34D399]" />
+                      )}
+                      {copiedKey === 'shareDomain' ? 'Scorecard Copied' : 'Share Scorecard'}
+                    </button>
+                  </div>
+
+                  {/* Individual Checks */}
+                  <div className="space-y-2.5">
+                    {domainReport.checks.map((c) => (
+                      <div
+                        key={c.id}
+                        className="rounded-md border border-[#1E2633] bg-[#10161E] p-4 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {c.passed ? (
+                              <CheckCircle2 className="h-4 w-4 text-[#34D399]" />
+                            ) : (
+                              <AlertTriangle className="h-4 w-4 text-[#F59E0B]" />
+                            )}
+                            <span className="text-xs font-bold text-white">{c.label}</span>
+                          </div>
+                          <span
+                            className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                              c.passed
+                                ? 'bg-[#10B981]/15 text-[#34D399]'
+                                : 'bg-[#F59E0B]/15 text-[#FCD34D]'
+                            }`}
+                          >
+                            {c.points}/{c.maxPoints} PTS
+                          </span>
+                        </div>
+                        <p className="font-mono text-[11px] text-[#94A3B8] break-all bg-[#090D12] rounded border border-[#1E2633] px-3 py-2">
+                          {c.detail}
+                        </p>
+                        {!c.passed && (
+                          <p className="font-mono text-[11px] text-[#79C0FF]">
+                            Recommended Fix: {c.fix}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* TAB 1: JWT */}
           {tab === 'jwt' && (

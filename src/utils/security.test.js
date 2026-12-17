@@ -7,9 +7,11 @@ import {
   auditSecurityHeaders,
   computeDigest,
   decodeJwt,
+  evaluateDomainPosture,
   generatePassphrase,
   generateSecurePassword,
   inspectUrlSecurity,
+  normalizeDomainInput,
   signJwtHs256,
   transformEncoding,
   verifyJwtHs256,
@@ -79,4 +81,31 @@ test('inspects URL phishing/XSS risks, strips tracking params, and encodes safel
 
   assert.equal(transformEncoding('html_esc', '<script>"hi"</script>'), '&lt;script&gt;&quot;hi&quot;&lt;/script&gt;');
   assert.equal(transformEncoding('b64_dec', transformEncoding('b64_enc', 'PassDrive 2026')), 'PassDrive 2026');
+});
+
+test('normalizes domains and evaluates DNS security posture score accurately', () => {
+  assert.equal(normalizeDomainInput('https://GitHub.com/kirtan061'), 'github.com');
+
+  const strong = evaluateDomainPosture({
+    domain: 'example.com',
+    txtRecords: ['v=spf1 include:_spf.google.com -all'],
+    dmarcRecords: ['v=DMARC1; p=reject; rua=mailto:sec@example.com'],
+    caaRecords: ['0 issue "letsencrypt.org"'],
+    mxRecords: ['10 mx.example.com.'],
+    aRecords: ['93.184.216.34'],
+    dnssec: true,
+  });
+  assert.equal(strong.score, 100);
+  assert.equal(strong.grade, 'A+');
+
+  const weak = evaluateDomainPosture({
+    domain: 'insecure.example',
+    txtRecords: [],
+    dmarcRecords: [],
+    caaRecords: [],
+    mxRecords: [],
+    dnssec: false,
+  });
+  assert.equal(weak.score, 0);
+  assert.equal(weak.grade, 'F');
 });

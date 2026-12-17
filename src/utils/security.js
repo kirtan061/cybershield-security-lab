@@ -790,6 +790,12 @@ export async function scanLiveDomain(rawDomain) {
     throw new Error('Enter a valid domain name (e.g. github.com or cloudflare.com).');
   }
 
+  const rdapUrl = domain.endsWith('.com')
+    ? `https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain)}`
+    : domain.endsWith('.net')
+      ? `https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(domain)}`
+      : `https://rdap.org/domain/${encodeURIComponent(domain)}`;
+
   const [
     txtRes,
     dmarcRes,
@@ -817,7 +823,7 @@ export async function scanLiveDomain(rawDomain) {
     queryDoh(`google._domainkey.${domain}`, 'TXT').catch(() => null),
     queryDoh(`selector1._domainkey.${domain}`, 'CNAME').catch(() => null),
     queryDoh(`default._domainkey.${domain}`, 'TXT').catch(() => null),
-    fetchJsonWithTimeout(`https://rdap.org/domain/${encodeURIComponent(domain)}`, 4500),
+    fetchJsonWithTimeout(rdapUrl, 6000),
   ]);
 
   const extractData = (res, typeNum) =>

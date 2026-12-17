@@ -583,7 +583,7 @@ export function App() {
       {/* Main Split Console */}
       <div className="mx-auto w-full max-w-[1440px] flex-1 grid grid-cols-1 md:grid-cols-12">
         {/* Left SOC Module Rail */}
-        <aside className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r border-[#1E2633] bg-[#0D1219] p-3.5 space-y-4">
+        <aside className="md:col-span-4 lg:col-span-3 md:sticky md:top-[61px] md:self-start md:max-h-[calc(100vh-61px)] md:overflow-y-auto border-b md:border-b-0 md:border-r border-[#1E2633] bg-[#0D1219] p-3.5 space-y-4">
           <div className="px-2">
             <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[#64748B]">
               Security Modules ({MODULES.length})
@@ -793,11 +793,11 @@ export function App() {
                   </div>
 
                   {/* Interactive Infrastructure Topology + 5-Axis Posture Radar */}
-                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-                    <div className="xl:col-span-8">
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                    <div className="lg:col-span-8">
                       <TopologyGraph report={domainReport} />
                     </div>
-                    <div className="xl:col-span-4">
+                    <div className="lg:col-span-4">
                       <RadarChart axes={domainReport.radar} />
                     </div>
                   </div>

@@ -133,8 +133,8 @@ export function TopologyGraph({ report }) {
         </div>
       </div>
 
-      <div className="w-full overflow-x-auto">
-        <svg viewBox="0 0 680 250" className="w-full min-w-[540px]" role="img" aria-label="Infrastructure Security Topology">
+      <div className="w-full">
+        <svg viewBox="0 0 680 250" className="w-full h-auto" role="img" aria-label="Infrastructure Security Topology">
           {edges.map(([fromId, toId]) => {
             const a = byId[fromId];
             const b = byId[toId];

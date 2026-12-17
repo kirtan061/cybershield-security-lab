@@ -27,7 +27,7 @@ const JWT_PRESETS = [
     label: 'Valid Admin Token',
     secret: 'dev-local-secret',
     token:
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzEwNCIsImVtYWlsIjoia2lydGFuQHBhc3Nkcml2ZS5jby51ayIsInJvbGUiOiJhZG1pbiIsImV4cCI6MjAwMDAwMDAwMH0.nB9Q0Z0lN6l0mO0E2p0x4V8fW4m_2gE0mE6qK8J2Y2U',
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzEwNCIsImVtYWlsIjoia2lydGFuQHBhc3Nkcml2ZS5jby51ayIsInJvbGUiOiJhZG1pbiIsImV4cCI6MjAwMDAwMDAwMH0.wORgKRGcQMkqQUZmKY1Y_IpswXNJ1vRE59_9lxEvDgk',
   },
   {
     id: 'algnone',

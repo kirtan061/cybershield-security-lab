@@ -5,13 +5,19 @@ import {
   aesGcmEncrypt,
   analyzePasswordEntropy,
   auditSecurityHeaders,
+  buildDomainMarkdownReport,
   computeDigest,
+  computeSha1Hex,
   decodeJwt,
   evaluateDomainPosture,
   generatePassphrase,
   generateSecurePassword,
   inspectUrlSecurity,
+  matchHibpSuffixRange,
   normalizeDomainInput,
+  parseDependencyManifest,
+  parseRdapPayload,
+  runTransformPipeline,
   signJwtHs256,
   transformEncoding,
   verifyJwtHs256,
@@ -108,4 +114,43 @@ test('normalizes domains and evaluates DNS security posture score accurately', (
   });
   assert.equal(weak.score, 0);
   assert.equal(weak.grade, 'F');
+  assert.equal(strong.radar.length, 5);
+  assert.ok(buildDomainMarkdownReport(strong).includes('example.com'));
+});
+
+test('parses RDAP registrar locks, dependency manifests, HIBP k-anonymity range, and transform pipeline', async () => {
+  const rdap = parseRdapPayload({
+    entities: [{ roles: ['registrar'], vcardArray: ['vcard', [['fn', {}, 'text', 'Cloudflare, Inc.']]] }],
+    events: [
+      { eventAction: 'registration', eventDate: '2009-02-17T00:00:00Z' },
+      { eventAction: 'expiration', eventDate: '2030-02-17T00:00:00Z' },
+    ],
+    status: ['clientTransferProhibited', 'serverDeleteProhibited'],
+    nameservers: [{ ldhName: 'ns1.example.com' }],
+  });
+  assert.equal(rdap.registrar, 'Cloudflare, Inc.');
+  assert.equal(rdap.transferLocked, true);
+  assert.ok(rdap.daysUntilExpiry > 0);
+
+  const npmDeps = parseDependencyManifest('{"dependencies":{"lodash":"^4.17.20","react":"^19.3.1"}}');
+  assert.equal(npmDeps.length, 2);
+  assert.deepEqual(npmDeps[0], { name: 'lodash', version: '4.17.20', ecosystem: 'npm' });
+
+  const pyDeps = parseDependencyManifest('django==4.2.1\n# comment\nrequests>=2.31.0');
+  assert.equal(pyDeps.length, 2);
+  assert.deepEqual(pyDeps[0], { name: 'django', version: '4.2.1', ecosystem: 'PyPI' });
+
+  const sha1 = await computeSha1Hex('password');
+  assert.equal(sha1, '5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8');
+  assert.equal(matchHibpSuffixRange(sha1, '1E4C9B93F3F0682250B6CF8331B7EE68FD8:987654\n00000:1'), 987654);
+  assert.equal(matchHibpSuffixRange(sha1, 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:5'), 0);
+
+  const pipe = await runTransformPipeline('CyberShield', [
+    { id: '1', op: 'b64_enc' },
+    { id: '2', op: 'hex_enc' },
+    { id: '3', op: 'hex_dec' },
+    { id: '4', op: 'b64_dec' },
+  ]);
+  assert.equal(pipe.ok, true);
+  assert.equal(pipe.finalOutput, 'CyberShield');
 });

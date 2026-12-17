@@ -21,23 +21,35 @@ import {
   Info,
   Command,
   Share2,
+  PackageSearch,
+  ShieldAlert,
+  Plus,
+  Trash2,
+  FileJson,
+  Activity,
 } from 'lucide-react';
 import {
   aesGcmDecrypt,
   aesGcmEncrypt,
   analyzePasswordEntropy,
   auditSecurityHeaders,
+  buildDomainMarkdownReport,
+  checkPasswordBreach,
   computeDigest,
   computeHmacSha256,
   decodeJwt,
   generatePassphrase,
   generateSecurePassword,
   inspectUrlSecurity,
+  runTransformPipeline,
   scanLiveDomain,
   signJwtHs256,
   transformEncoding,
   verifyJwtHs256,
 } from './utils/security';
+import { RadarChart } from './components/RadarChart';
+import { TopologyGraph } from './components/TopologyGraph';
+import { CveScannerTab } from './components/CveScannerTab';
 
 const JWT_PRESETS = [
   {
@@ -77,19 +89,43 @@ Permissions-Policy: camera=(), microphone=(), geolocation=()`,
 
 const QUICK_DOMAINS = ['github.com', 'cloudflare.com', 'google.com', 'paruluniversity.ac.in'];
 
+const PIPELINE_OPS = [
+  { op: 'b64_enc', label: 'Base64 Encode' },
+  { op: 'b64_dec', label: 'Base64 Decode' },
+  { op: 'b64url_dec', label: 'Base64URL Decode' },
+  { op: 'url_enc', label: 'URL Encode' },
+  { op: 'url_dec', label: 'URL Decode' },
+  { op: 'hex_enc', label: 'Hex Encode' },
+  { op: 'hex_dec', label: 'Hex Decode' },
+  { op: 'html_esc', label: 'HTML Escape' },
+  { op: 'json_pretty', label: 'Prettify JSON' },
+  { op: 'sha256', label: 'SHA-256 Hash' },
+  { op: 'upper', label: 'Uppercase' },
+  { op: 'lower', label: 'Lowercase' },
+];
+
 const MODULES = [
   {
     id: 'domain',
     code: '00',
-    label: 'Live Domain Scanner',
-    shortDesc: 'SPF, DMARC, CAA, DNSSEC audit',
+    label: 'Attack Surface Recon',
+    shortDesc: 'DNS, RDAP, GeoIP & Topology',
     icon: Globe,
     purpose:
-      'Audit any real domain live over DNS-over-HTTPS (dns.google) to inspect email anti-spoofing (SPF/DMARC), TLS CA locks (CAA), MX routing, and DNSSEC status.',
+      'Live multi-source reconnaissance across Google DoH (SPF, DMARC, DKIM, MTA-STS, CAA, DNSSEC), ICANN RDAP (registrar & lock status), and Edge ASN/GeoIP — mapped into an interactive infrastructure topology & 5-axis posture radar.',
+  },
+  {
+    id: 'cve',
+    code: '01',
+    label: 'Dependency CVE Scan',
+    shortDesc: 'Live npm/PyPI OSV audit',
+    icon: PackageSearch,
+    purpose:
+      'Scan package.json or requirements.txt manifests live against Google Open Source Vulnerabilities (OSV.dev) to uncover real CVEs, severity levels, and copy-ready patched versions.',
   },
   {
     id: 'jwt',
-    code: '01',
+    code: '02',
     label: 'JWT Token Audit',
     shortDesc: 'Inspect, verify & mint tokens',
     icon: KeyRound,
@@ -98,25 +134,25 @@ const MODULES = [
   },
   {
     id: 'entropy',
-    code: '02',
-    label: 'Password Crack Lab',
-    shortDesc: 'Entropy & GPU brute-force test',
+    code: '03',
+    label: 'Password & Breach Lab',
+    shortDesc: 'Entropy, GPU & HIBP lookup',
     icon: Shield,
     purpose:
-      'Check how fast an attacker with a 10B-guesses/sec GPU rig could crack a password, verify NIST/OWASP rules, or generate CSPRNG passwords & Diceware passphrases.',
+      'Measure offline GPU crack resistance, generate CSPRNG passwords & Diceware passphrases, and verify real credential breach exposure anonymously via HIBP k-Anonymity (5-char SHA-1 prefix).',
   },
   {
     id: 'hash',
-    code: '03',
-    label: 'AES-256 & Hash Vault',
-    shortDesc: 'Encrypt secrets & verify SHA',
+    code: '04',
+    label: 'AES Vault & Pipeline',
+    shortDesc: 'AES-256, SHA & Transform chain',
     icon: Hash,
     purpose:
-      'Encrypt sensitive API keys or .env secrets locally with AES-256-GCM before sharing, compute SHA-256/512 + HMAC-SHA256 digests, and verify release checksums.',
+      'Encrypt secrets locally with AES-256-GCM (PBKDF2 120k), verify SHA/HMAC digests, and chain CyberChef-style multi-step encoding/decoding recipes with step-by-step trace output.',
   },
   {
     id: 'headers',
-    code: '04',
+    code: '05',
     label: 'HTTP Defense Audit',
     shortDesc: 'Scan headers & export Nginx fix',
     icon: ServerCrash,
@@ -125,7 +161,7 @@ const MODULES = [
   },
   {
     id: 'url',
-    code: '05',
+    code: '06',
     label: 'Phishing & XSS Lab',
     shortDesc: 'Inspect URLs & safe-encode',
     icon: Link2,
@@ -170,13 +206,16 @@ export function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
 
-  // Tab 0: Live Domain Scanner
+  // Tab 0: Attack Surface Recon
   const [domainInput, setDomainInput] = useState('github.com');
   const [domainLoading, setDomainLoading] = useState(false);
   const [domainReport, setDomainReport] = useState(null);
   const [domainError, setDomainError] = useState('');
 
-  // Tab 1: JWT
+  // Tab 1: CVE Supply Chain
+  const [cveSummary, setCveSummary] = useState(null);
+
+  // Tab 2: JWT
   const [jwtMode, setJwtMode] = useState('inspect');
   const [jwtInput, setJwtInput] = useState(JWT_PRESETS[0].token);
   const [jwtSecret, setJwtSecret] = useState('dev-local-secret');
@@ -197,13 +236,16 @@ export function App() {
   const [mintSecret, setMintSecret] = useState('dev-local-secret');
   const [mintError, setMintError] = useState('');
 
-  // Tab 2: Password
+  // Tab 3: Password & HIBP Breach Check
   const [password, setPassword] = useState('B@ckend_Django#2026!');
   const [genLength, setGenLength] = useState(18);
   const [genSymbols, setGenSymbols] = useState(true);
   const [wordCount, setWordCount] = useState(5);
+  const [breachLoading, setBreachLoading] = useState(false);
+  const [breachResult, setBreachResult] = useState(null);
+  const [breachError, setBreachError] = useState('');
 
-  // Tab 3: Crypto & AES
+  // Tab 4: Crypto, AES & Multi-Step Pipeline
   const [hashInput, setHashInput] = useState('passdrive-core-payload');
   const [hmacSecret, setHmacSecret] = useState('webhook-signing-key');
   const [expectedHash, setExpectedHash] = useState('');
@@ -213,6 +255,12 @@ export function App() {
   const [aesPass, setAesPass] = useState('VaultMaster#2026');
   const [aesOutput, setAesOutput] = useState('');
   const [aesError, setAesError] = useState('');
+  const [pipeInput, setPipeInput] = useState('eyJzdWIiOiJ1c2VyXzEwNCIsInJvbGUiOiJhZG1pbiJ9');
+  const [pipeSteps, setPipeSteps] = useState([
+    { id: 's1', op: 'b64url_dec' },
+    { id: 's2', op: 'json_pretty' },
+  ]);
+  const [pipeState, setPipeState] = useState({ ok: true, finalOutput: '', error: '', trace: [] });
 
   // Tab 4: Headers
   const [rawHeaders, setRawHeaders] = useState(HEADER_PRESETS.minimal);
@@ -303,6 +351,49 @@ export function App() {
       active = false;
     };
   }, [hashInput, hmacSecret]);
+
+  useEffect(() => {
+    setBreachResult(null);
+    setBreachError('');
+  }, [password]);
+
+  useEffect(() => {
+    let active = true;
+    async function computePipe() {
+      const res = await runTransformPipeline(pipeInput, pipeSteps);
+      if (active) setPipeState(res);
+    }
+    computePipe();
+    return () => {
+      active = false;
+    };
+  }, [pipeInput, pipeSteps]);
+
+  const handleCheckBreach = async () => {
+    setBreachLoading(true);
+    setBreachError('');
+    try {
+      const res = await checkPasswordBreach(password);
+      setBreachResult(res);
+    } catch (err) {
+      setBreachError(err.message || 'Breach check failed.');
+    } finally {
+      setBreachLoading(false);
+    }
+  };
+
+  const handleDownloadDomainReport = (fmt) => {
+    if (!domainReport) return;
+    const content = fmt === 'json' ? JSON.stringify(domainReport, null, 2) : buildDomainMarkdownReport(domainReport);
+    const mime = fmt === 'json' ? 'application/json;charset=utf-8;' : 'text/markdown;charset=utf-8;';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cybershield-${domainReport.domain}.${fmt}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleCopy = async (key, text) => {
     try {
@@ -438,8 +529,8 @@ export function App() {
       )}
 
       {/* Tactical SOC Top Bar */}
-      <header className="border-b border-[#1E2633] bg-[#0F141C] sticky top-0 z-30">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <header className="border-b border-[#1E2633] bg-[#0B0F17]/95 backdrop-blur sticky top-0 z-30 soc-grid-bg">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded border border-[#10B981]/50 bg-[#10B981]/10 text-[#34D399]">
               <Terminal className="h-4 w-4" />
@@ -449,17 +540,21 @@ export function App() {
                 <span className="text-sm font-bold tracking-wide text-white uppercase">
                   CyberShield
                 </span>
-                <span className="rounded bg-[#1E2633] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#34D399]">
-                  SOC WORKBENCH
+                <span className="rounded border border-[#10B981]/30 bg-[#10B981]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#34D399]">
+                  THREAT &amp; APPSEC COMMAND
                 </span>
               </div>
               <p className="hidden sm:block text-[11px] text-[#8B949E]">
-                Live DNS Posture, Web Crypto &amp; AppSec Diagnostics Console
+                Live OSINT Attack Surface, OSV CVE Supply Chain, HIBP k-Anonymity &amp; Web Crypto Console
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5">
+            <span className="hidden lg:inline-flex items-center gap-1.5 rounded border border-[#1E2633] bg-[#090D12] px-2.5 py-1 font-mono text-[10px] text-[#34D399]">
+              <Activity className="h-3 w-3 animate-pulse" />
+              ZERO-BACKEND OSINT + CRYPTO
+            </span>
             <button
               type="button"
               onClick={() => setCmdOpen(true)}
@@ -486,12 +581,12 @@ export function App() {
       </header>
 
       {/* Main Split Console */}
-      <div className="mx-auto w-full max-w-[1400px] flex-1 grid grid-cols-1 md:grid-cols-12">
+      <div className="mx-auto w-full max-w-[1440px] flex-1 grid grid-cols-1 md:grid-cols-12">
         {/* Left SOC Module Rail */}
         <aside className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r border-[#1E2633] bg-[#0D1219] p-3.5 space-y-4">
           <div className="px-2">
             <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[#64748B]">
-              Security Modules (6)
+              Security Modules ({MODULES.length})
             </p>
           </div>
 
@@ -539,6 +634,12 @@ export function App() {
                 <span className="text-[#8B949E]">Domain Grade:</span>
                 <span className={domainReport?.score >= 80 ? 'text-[#34D399]' : 'text-[#F59E0B]'}>
                   {domainReport ? `${domainReport.grade} (${domainReport.score}/100)` : 'Scanning...'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#8B949E]">Supply Chain CVEs:</span>
+                <span className={cveSummary ? (cveSummary.totalVulns > 0 ? 'text-[#F87171]' : 'text-[#34D399]') : 'text-[#64748B]'}>
+                  {cveSummary ? `${cveSummary.totalVulns} (${cveSummary.vulnerableDeps} pkgs)` : 'Open 01 tab'}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -637,33 +738,94 @@ export function App() {
                   <div className="rounded-md border border-[#1E2633] bg-[#10161E] p-5 flex flex-wrap items-center justify-between gap-4">
                     <div className="flex items-center gap-5">
                       <ScoreRing score={domainReport.score} grade={domainReport.grade} />
-                      <div className="space-y-1">
-                        <p className="font-mono text-[11px] uppercase tracking-wider text-[#34D399]">
-                          Live DNS Security Posture
-                        </p>
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-mono text-[11px] uppercase tracking-wider text-[#34D399]">
+                            Attack Surface Telemetry
+                          </p>
+                          {domainReport.geo && (
+                            <span className="rounded border border-[#263142] bg-[#090D12] px-2 py-0.5 font-mono text-[10px] text-[#79C0FF]">
+                              {domainReport.geo.asn} {domainReport.geo.org} • {domainReport.geo.country}
+                            </span>
+                          )}
+                        </div>
                         <h2 className="text-xl font-bold text-white font-mono">
                           {domainReport.domain}
                         </h2>
                         <p className="text-xs text-[#8B949E] font-mono">
                           IPv4: {domainReport.aRecords.slice(0, 2).join(', ') || 'None'} • IPv6:{' '}
                           {domainReport.aaaaRecords.length > 0 ? 'Enabled' : 'None'}
+                          {domainReport.rdap?.registrar ? ` • Registrar: ${domainReport.rdap.registrar}` : ''}
                         </p>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={shareDomainScorecard}
-                      className="inline-flex items-center gap-1.5 rounded border border-[#263142] bg-[#161E29] px-3.5 py-2 text-xs font-semibold text-white hover:border-[#10B981]/50"
-                    >
-                      {copiedKey === 'shareDomain' ? (
-                        <Check className="h-3.5 w-3.5 text-[#34D399]" />
-                      ) : (
-                        <Share2 className="h-3.5 w-3.5 text-[#34D399]" />
-                      )}
-                      {copiedKey === 'shareDomain' ? 'Scorecard Copied' : 'Share Scorecard'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadDomainReport('md')}
+                        className="inline-flex items-center gap-1.5 rounded border border-[#263142] bg-[#161E29] px-3 py-2 text-xs font-semibold text-[#E2E8F0] hover:border-[#10B981]/50"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        .MD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadDomainReport('json')}
+                        className="inline-flex items-center gap-1.5 rounded border border-[#263142] bg-[#161E29] px-3 py-2 text-xs font-semibold text-[#E2E8F0] hover:border-[#10B981]/50"
+                      >
+                        <FileJson className="h-3.5 w-3.5" />
+                        .JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={shareDomainScorecard}
+                        className="inline-flex items-center gap-1.5 rounded border border-[#10B981]/40 bg-[#10B981]/10 px-3.5 py-2 text-xs font-semibold text-[#34D399] hover:bg-[#10B981]/20"
+                      >
+                        {copiedKey === 'shareDomain' ? (
+                          <Check className="h-3.5 w-3.5 text-[#34D399]" />
+                        ) : (
+                          <Share2 className="h-3.5 w-3.5 text-[#34D399]" />
+                        )}
+                        {copiedKey === 'shareDomain' ? 'Scorecard Copied' : 'Share Scorecard'}
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Interactive Infrastructure Topology + 5-Axis Posture Radar */}
+                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+                    <div className="xl:col-span-8">
+                      <TopologyGraph report={domainReport} />
+                    </div>
+                    <div className="xl:col-span-4">
+                      <RadarChart axes={domainReport.radar} />
+                    </div>
+                  </div>
+
+                  {/* Extended Protocol & Registrar Signals Strip */}
+                  {domainReport.extendedSignals && (
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                      {domainReport.extendedSignals.map((sig) => (
+                        <div key={sig.label} className="rounded-md border border-[#1E2633] bg-[#0D1219] p-3">
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8B949E]">
+                              {sig.label}
+                            </span>
+                            <span
+                              className={`font-mono text-[10px] font-bold ${
+                                sig.present ? 'text-[#34D399]' : 'text-[#64748B]'
+                              }`}
+                            >
+                              {sig.present ? 'ACTIVE' : 'NONE'}
+                            </span>
+                          </div>
+                          <p className="mt-1 truncate font-mono text-[11px] text-[#E2E8F0]" title={sig.value}>
+                            {sig.value}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Individual Checks */}
                   <div className="space-y-2.5">
@@ -695,9 +857,19 @@ export function App() {
                           {c.detail}
                         </p>
                         {!c.passed && (
-                          <p className="font-mono text-[11px] text-[#79C0FF]">
-                            Recommended Fix: {c.fix}
-                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-mono text-[11px] text-[#79C0FF]">
+                              Recommended Fix: {c.fix}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(`fix-${c.id}`, c.fix)}
+                              className="inline-flex items-center gap-1 rounded border border-[#263142] bg-[#161E29] px-2 py-0.5 font-mono text-[10px] text-[#CBD5E1] hover:text-white"
+                            >
+                              {copiedKey === `fix-${c.id}` ? <Check className="h-3 w-3 text-[#34D399]" /> : <Copy className="h-3 w-3" />}
+                              Copy Fix
+                            </button>
+                          </div>
                         )}
                       </div>
                     ))}
@@ -706,6 +878,9 @@ export function App() {
               )}
             </div>
           )}
+
+          {/* TAB 1: DEPENDENCY CVE SCANNER */}
+          {tab === 'cve' && <CveScannerTab onScanResult={setCveSummary} />}
 
           {/* TAB 1: JWT */}
           {tab === 'jwt' && (
@@ -864,7 +1039,7 @@ export function App() {
                             <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#8B949E] mb-2">
                               Header
                             </p>
-                            <pre className="rounded border border-[#1E2633] bg-[#090D12] p-3 font-mono text-xs text-[#E2E8F0] overflow-x-auto">
+                            <pre className="rounded border border-[#1E2633] bg-[#090D12] p-3 font-mono text-xs text-[#E2E8F0] whitespace-pre-wrap break-all">
                               {JSON.stringify(decodedJwt.header, null, 2)}
                             </pre>
                           </div>
@@ -872,7 +1047,7 @@ export function App() {
                             <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#8B949E] mb-2">
                               Payload Claims
                             </p>
-                            <pre className="rounded border border-[#1E2633] bg-[#090D12] p-3 font-mono text-xs text-[#34D399] overflow-x-auto">
+                            <pre className="rounded border border-[#1E2633] bg-[#090D12] p-3 font-mono text-xs text-[#34D399] whitespace-pre-wrap break-all">
                               {JSON.stringify(decodedJwt.payload, null, 2)}
                             </pre>
                           </div>
@@ -989,6 +1164,41 @@ export function App() {
                     <p className="font-mono text-[10px] uppercase text-[#64748B]">10B/s GPU Crack</p>
                     <p className="mt-1 text-base font-bold text-white">{passwordAudit.crackTime}</p>
                   </div>
+                </div>
+
+                {/* Live HIBP k-Anonymity Breach Lookup */}
+                <div className="rounded border border-[#1E2633] bg-[#090D12] p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-bold text-white">HIBP k-Anonymity Breach Audit</p>
+                      <p className="text-[11px] text-[#64748B]">
+                        Sends only the first 5 chars of your local SHA-1 hash — plaintext never leaves the browser.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={breachLoading}
+                      onClick={handleCheckBreach}
+                      className="inline-flex items-center gap-1.5 rounded border border-[#10B981]/50 bg-[#10B981]/10 px-3 py-1.5 text-xs font-bold text-[#34D399] hover:bg-[#10B981]/20 disabled:opacity-60"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      {breachLoading ? 'Checking HIBP...' : 'Check Real Breaches'}
+                    </button>
+                  </div>
+                  {breachError && <p className="text-xs text-[#F87171]">{breachError}</p>}
+                  {breachResult && (
+                    <div
+                      className={`rounded border px-3 py-2 text-xs font-mono ${
+                        breachResult.breachCount > 0
+                          ? 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#F87171]'
+                          : 'border-[#10B981]/40 bg-[#10B981]/10 text-[#34D399]'
+                      }`}
+                    >
+                      {breachResult.breachCount > 0
+                        ? `EXPOSED: Found ${breachResult.breachCount.toLocaleString()} times in public credential breaches (SHA-1 prefix ${breachResult.prefix}***).`
+                        : `CLEAN: 0 occurrences in HIBP Pwned Passwords database (SHA-1 prefix ${breachResult.prefix}***).`}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1165,6 +1375,102 @@ export function App() {
                   </div>
                 )}
               </form>
+
+              {/* CyberChef-Style Multi-Step Transform Pipeline */}
+              <div className="rounded-md border border-[#1E2633] bg-[#10161E] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Multi-Step Transform Pipeline</h2>
+                    <p className="text-xs text-[#8B949E]">
+                      Chain Base64, Base64URL, URL, Hex, HTML Escape, JSON Prettify, or SHA-256 operations in sequence.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPipeSteps((prev) => [...prev, { id: `s-${Date.now()}`, op: 'b64_enc' }])
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-[#263142] bg-[#161E29] px-3 py-1.5 text-xs font-semibold text-[#34D399] hover:border-[#10B981]/60"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Step
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                  <div className="lg:col-span-5 space-y-2.5">
+                    <label className="block font-mono text-[10px] uppercase tracking-wider text-[#8B949E]">
+                      Raw Input
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={pipeInput}
+                      onChange={(e) => setPipeInput(e.target.value)}
+                      spellCheck={false}
+                      className="w-full rounded border border-[#263142] bg-[#090D12] p-3 font-mono text-xs text-white"
+                    />
+                    <div className="space-y-1.5">
+                      {pipeSteps.map((step, idx) => (
+                        <div key={step.id} className="flex items-center gap-2">
+                          <span className="w-6 font-mono text-[11px] font-bold text-[#64748B]">
+                            #{idx + 1}
+                          </span>
+                          <select
+                            aria-label={`Pipeline step ${idx + 1}`}
+                            value={step.op}
+                            onChange={(e) =>
+                              setPipeSteps((prev) =>
+                                prev.map((s) => (s.id === step.id ? { ...s, op: e.target.value } : s)),
+                              )
+                            }
+                            className="flex-1 rounded border border-[#263142] bg-[#090D12] px-2.5 py-1.5 font-mono text-xs text-[#34D399]"
+                          >
+                            {PIPELINE_OPS.map((o) => (
+                              <option key={o.op} value={o.op}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            aria-label="Remove pipeline step"
+                            onClick={() =>
+                              setPipeSteps((prev) => prev.filter((s) => s.id !== step.id))
+                            }
+                            className="rounded border border-[#263142] bg-[#090D12] p-1.5 text-[#94A3B8] hover:text-[#F87171]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-7 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[#8B949E]">
+                        Pipeline Output ({pipeSteps.length} steps)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('pipeOut', pipeState.finalOutput)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#34D399]"
+                      >
+                        {copiedKey === 'pipeOut' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        Copy Output
+                      </button>
+                    </div>
+                    {!pipeState.ok && (
+                      <div className="rounded border border-[#EF4444]/40 bg-[#EF4444]/10 p-2.5 font-mono text-xs text-[#F87171]">
+                        Step error: {pipeState.error}
+                      </div>
+                    )}
+                    <pre className="min-h-[175px] rounded border border-[#1E2633] bg-[#090D12] p-3 font-mono text-xs text-[#34D399] whitespace-pre-wrap break-all">
+                      {pipeState.finalOutput}
+                    </pre>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 

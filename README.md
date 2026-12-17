@@ -1,15 +1,16 @@
 # CyberShield Lab
 
-Client-side security engineering workbench built with React, Vite, Tailwind CSS, and the native Web Crypto API (`crypto.subtle`). All token decoding, entropy math, and cryptographic digests run locally in your browser with zero external telemetry.
+Client-side Web Crypto & Application Security workbench built with React, Vite, Tailwind CSS, and native `crypto.subtle`. Every cryptographic operation, token signature, and header audit runs locally in your browser.
 
 ## Live App
 - **Live Site**: https://kirtan061.github.io/cybershield-security-lab/
 
 ## Modules
-- **JWT Inspector**: Decode header/payload, flag `alg:none` or missing/expired `exp`, and verify HS256 signatures via Web Crypto HMAC.
-- **Password Entropy Auditor**: Charset pool & effective entropy bits calculator, offline GPU crack-time estimate, pattern checks, and unbiased CSPRNG generator (`crypto.getRandomValues`).
-- **SHA & HMAC Workbench**: Live `SHA-256`, `SHA-384`, `SHA-512`, and `HMAC-SHA256` computation.
-- **HTTP Security Headers Audit**: Grade response headers (`A+` to `F`) against CSP, HSTS, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, and `Permissions-Policy`.
+1. **JWT Workbench**: Decode header/claims, inspect human-readable UTC `iat`/`nbf`/`exp` timestamps, detect `alg:none` & expiration risks, verify HS256 signatures, and **mint/sign new HS256 JWTs** in-browser.
+2. **Password & Passphrase Lab**: Effective entropy bits calculator, NIST/OWASP 5-rule policy compliance matrix, unbiased CSPRNG random password generator, and Diceware passphrase generator.
+3. **Crypto & AES-256-GCM Vault**: Live `SHA-256`, `SHA-384`, `SHA-512`, `HMAC-SHA256`, checksum verification comparator, and PBKDF2 (`120,000` iterations) + `AES-256-GCM` encrypt/decrypt vault (`cs1.` envelopes).
+4. **HTTP Security Headers & Nginx Export**: Grade response headers (`A+` to `F`), export Markdown audit reports, and generate copy-ready Nginx `add_header` remediation snippets.
+5. **URL Threat Inspector & Encoder**: Flag `javascript:` XSS schemes, HTTP plaintext, `@` credential phishing tricks, punycode `xn--`, strip tracking query params (`utm_*`, `fbclid`, `gclid`), and encode/decode Base64, Base64URL, URL, HTML entities, and Hex.
 
 ## Run & Test
 ```bash

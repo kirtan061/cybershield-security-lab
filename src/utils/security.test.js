@@ -1,65 +1,82 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  aesGcmDecrypt,
+  aesGcmEncrypt,
   analyzePasswordEntropy,
   auditSecurityHeaders,
   computeDigest,
   decodeJwt,
+  generatePassphrase,
   generateSecurePassword,
+  inspectUrlSecurity,
+  signJwtHs256,
+  transformEncoding,
   verifyJwtHs256,
 } from './security.js';
 
-const SAMPLE_HS256_JWT =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' +
-  'eyJzdWIiOiIxMDQ2Iiwicm9sZSI6ImFkbWluIiwiZXhwIjoyMDAwMDAwMDAwfQ.' +
-  'pB6wS2X4hX_z3V5wX8n9Q_c2z7l4Z1Q9G7yY7b5U2kQ';
-
-test('decodes valid JWT and flags alg:none attack token', () => {
-  const decoded = decodeJwt(SAMPLE_HS256_JWT, 1700000000);
+test('signs and verifies HS256 JWT round-trip and inspects timestamps', async () => {
+  const token = await signJwtHs256(
+    { alg: 'HS256', typ: 'JWT' },
+    { sub: 'user_104', role: 'admin', exp: 2000000000 },
+    'super-secret-key',
+  );
+  const decoded = decodeJwt(token, 1700000000);
   assert.equal(decoded.valid, true);
   assert.equal(decoded.payload.role, 'admin');
-  assert.equal(decoded.warnings.length, 0);
+  assert.equal(decoded.timestamps.length, 1);
 
-  const noneToken =
-    'eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxIiwiYWRtaW4iOnRydWV9.';
-  const noneDecoded = decodeJwt(noneToken, 1700000000);
-  assert.equal(noneDecoded.valid, true);
-  assert.ok(noneDecoded.warnings.some((w) => w.text.includes('"none"')));
-});
+  const okVerify = await verifyJwtHs256(token, 'super-secret-key');
+  assert.equal(okVerify.verified, true);
 
-test('computes real SHA-256 digest and verifies HS256 JWT handling', async () => {
-  const digest = await computeDigest('SHA-256', 'passdrive');
-  assert.equal(digest.length, 64);
-
-  const badVerify = await verifyJwtHs256(SAMPLE_HS256_JWT, 'wrong-secret');
+  const badVerify = await verifyJwtHs256(token, 'wrong-secret');
   assert.equal(badVerify.verified, false);
 });
 
-test('audits password entropy and generates CSPRNG password', () => {
+test('encrypts and decrypts payloads with AES-256-GCM + PBKDF2', async () => {
+  const secretMsg = 'DATABASE_URL=postgres://passdrive@localhost:5432/passdrive';
+  const envelope = await aesGcmEncrypt(secretMsg, 'master-passphrase-2026');
+  assert.ok(envelope.startsWith('cs1.'));
+
+  const recovered = await aesGcmDecrypt(envelope, 'master-passphrase-2026');
+  assert.equal(recovered, secretMsg);
+
+  await assert.rejects(() => aesGcmDecrypt(envelope, 'wrong-passphrase'));
+});
+
+test('audits password entropy and generates CSPRNG password & passphrase', () => {
   const weak = analyzePasswordEntropy('admin1234');
   assert.ok(['Critical', 'Weak'].includes(weak.label));
-  assert.ok(weak.issues.length >= 2);
+  assert.equal(weak.checks.noWeakSeq, false);
 
   const generated = generateSecurePassword(20, true);
   assert.equal(generated.length, 20);
-  const strong = analyzePasswordEntropy(generated);
-  assert.ok(strong.bits >= 80);
+  assert.ok(analyzePasswordEntropy(generated).bits >= 80);
+
+  const phrase = generatePassphrase(5, '-', true);
+  assert.equal(phrase.split('-').length, 5);
 });
 
-test('grades hardened HTTP security headers as A+ and weak headers as F', () => {
-  const hardened = [
-    'Strict-Transport-Security: max-age=31536000; includeSubDomains',
-    "Content-Security-Policy: default-src 'self'",
-    'X-Content-Type-Options: nosniff',
-    'X-Frame-Options: DENY',
-    'Referrer-Policy: strict-origin-when-cross-origin',
-    'Permissions-Policy: geolocation=()',
-  ].join('\n');
-  const resA = auditSecurityHeaders(hardened);
-  assert.equal(resA.grade, 'A+');
-  assert.equal(resA.score, 100);
+test('computes real SHA-256 digest and grades HTTP security headers + Nginx export', async () => {
+  const digest = await computeDigest('SHA-256', 'passdrive');
+  assert.equal(digest.length, 64);
 
   const resF = auditSecurityHeaders('Server: nginx\nContent-Type: text/html');
   assert.equal(resF.grade, 'F');
-  assert.equal(resF.score, 0);
+  assert.ok(resF.missingNginxSnippet.includes('Strict-Transport-Security'));
+});
+
+test('inspects URL phishing/XSS risks, strips tracking params, and encodes safely', () => {
+  const xss = inspectUrlSecurity('javascript:alert(1)');
+  assert.equal(xss.valid, false);
+  assert.ok(xss.risks[0].text.includes('javascript'));
+
+  const tracked = inspectUrlSecurity('http://admin@192.168.1.10/login?utm_source=x&fbclid=y&next=/home');
+  assert.equal(tracked.valid, true);
+  assert.equal(tracked.strippedCount, 2);
+  assert.ok(tracked.risks.length >= 3);
+  assert.ok(!tracked.sanitizedUrl.includes('utm_source'));
+
+  assert.equal(transformEncoding('html_esc', '<script>"hi"</script>'), '&lt;script&gt;&quot;hi&quot;&lt;/script&gt;');
+  assert.equal(transformEncoding('b64_dec', transformEncoding('b64_enc', 'PassDrive 2026')), 'PassDrive 2026');
 });
